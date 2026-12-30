@@ -79,13 +79,14 @@ void run_test(
         .async_run(asio::detached);
 
     c.async_receive([&handlers_called, &c](
-            error_code ec, std::string rec_topic, std::string rec_payload, publish_props
+            error_code ec, std::string rec_topic, std::string rec_payload, publish_props props
         ){
             ++handlers_called;
             auto data = shared_test_data();
             BOOST_TEST(!ec);
             BOOST_TEST(data.topic == rec_topic);
             BOOST_TEST(data.payload == rec_payload);
+            BOOST_CHECK(props.received_retain == retain_e::no);
             c.cancel();
         }
     );
@@ -154,7 +155,7 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_properties, shared_test_data) {
 
     auto publish = encoders::encode_publish(
         1, topic, payload,
-        qos_e::at_most_once, retain_e::no, dup_e::no,
+        qos_e::at_most_once, retain_e::yes, dup_e::no,
         pprops
     );
 
@@ -185,6 +186,7 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_properties, shared_test_data) {
             BOOST_TEST(!ec);
             BOOST_TEST(data.topic == rec_topic);
             BOOST_TEST(data.payload == rec_payload);
+            BOOST_CHECK(rec_pprops.received_retain == retain_e::yes);
             BOOST_TEST(*pprops[prop::payload_format_indicator]
                 == *rec_pprops[prop::payload_format_indicator]);
             BOOST_TEST(*pprops[prop::message_expiry_interval]
@@ -201,6 +203,12 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_properties, shared_test_data) {
                 == *rec_pprops[prop::topic_alias]);
             BOOST_TEST(pprops[prop::user_property]
                 == rec_pprops[prop::user_property]);
+
+            auto republished = encoders::encode_publish(
+                0, rec_topic, rec_payload,
+                qos_e::at_most_once, retain_e::no, dup_e::no, rec_pprops
+            );
+            BOOST_TEST((republished.front() & 0b1) == 0);
             c.cancel();
         }
     );

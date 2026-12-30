@@ -35,6 +35,12 @@ except for `boost::mqtt5::prop::user_property` and `boost::mqtt5::prop::subscrip
 `std::vector<std::pair<std::string, std::string>>` and [reflink2 prop__subscription_identifiers prop::subscription_identifiers] respectively.
 [reflink2 prop__subscription_identifiers prop::subscription_identifiers] has the interface of `boost::container::small_vector`.]
 
+[h4 Received RETAIN flag]
+On successful completion of [refmem mqtt_client async_receive], check
+`props.received_retain == boost::mqtt5::retain_e::yes` to see if the Broker set the __RETAIN__ flag.
+The flag comes from the __PUBLISH__ fixed header and is separate from the Properties listed above.
+[refmem mqtt_client async_publish] ignores this member and uses its own `retain` argument.
+
 [h4 Example]
 
 The following example shows how to set a Property value:

@@ -212,7 +212,11 @@ class publish_props : public prop::properties<
     prop::subscription_identifier_t,
     prop::topic_alias_t,
     prop::user_property_t
-> {};
+> {
+public:
+    /// RETAIN flag received in the PUBLISH fixed header. Ignored when publishing.
+    retain_e received_retain = retain_e::no;
+};
 
 // puback, pubcomp
 class puback_props : public prop::properties<
