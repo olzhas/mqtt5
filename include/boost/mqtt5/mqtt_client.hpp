@@ -22,7 +22,10 @@
 #include <boost/mqtt5/impl/subscribe_op.hpp>
 #include <boost/mqtt5/impl/unsubscribe_op.hpp>
 
+#include <boost/asio/associated_cancellation_slot.hpp>
 #include <boost/asio/async_result.hpp>
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/deferred.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <memory>
@@ -91,6 +94,33 @@ private:
     >;
     using impl_type = std::shared_ptr<client_service_type>;
     impl_type _impl;
+
+    template <bool WithRetain>
+    auto initiate_receive() const {
+        auto initiation = [impl = _impl](auto handler) {
+            auto slot = asio::get_associated_cancellation_slot(handler);
+            // The slot refers to the original channel even while completion is queued.
+            auto complete = asio::deferred([impl, slot](
+                error_code ec, std::string topic, std::string payload,
+                publish_props props, retain_e retain
+            ) mutable {
+                slot.clear();
+                impl.reset();
+                if constexpr (WithRetain)
+                    return asio::deferred.values(
+                        ec, std::move(topic), std::move(payload), std::move(props), retain
+                    );
+                else
+                    return asio::deferred.values(
+                        ec, std::move(topic), std::move(payload), std::move(props)
+                    );
+            });
+            impl->async_channel_receive(complete)(std::move(handler));
+        };
+
+        // A deferred sequence forwards handler associations but has no executor of its own.
+        return asio::bind_executor(get_executor(), std::move(initiation));
+    }
 
 public:
     /**
@@ -866,7 +896,51 @@ public:
             typename asio::default_completion_token<executor_type>::type
     >
     decltype(auto) async_receive(CompletionToken&& token = {}) {
-        return _impl->async_channel_receive(std::forward<CompletionToken>(token));
+        using Signature = void (
+            error_code, std::string, std::string, publish_props
+        );
+
+        return asio::async_initiate<CompletionToken, Signature>(
+            initiate_receive<false>(), token
+        );
+    }
+
+    /**
+     * \brief Asynchronously receive an Application Message and its \__RETAIN\__ flag.
+     *
+     * \details This function consumes the next message from the same queue as
+     * \ref mqtt_client::async_receive and has the same completion conditions,
+     * error codes and cancellation support.
+     *
+     * The last handler argument is the \__RETAIN\__ flag as sent by the Broker.
+     * If \ref subscribe_options::retain_as_published is enabled, the flag can
+     * also be set on messages forwarded to an existing Subscription.
+     *
+     * \param token Completion token used to produce the completion handler.
+     *
+     * \par Handler signature
+     *    \code
+     *        void (
+     *            __ERROR_CODE__, // Result of operation.
+     *            std::string,    // Topic, the origin of the Application Message.
+     *            std::string,    // Payload, the content of the Application Message.
+     *            __PUBLISH_PROPS__, // Properties received in the PUBLISH packet.
+     *            __RETAIN_E__    // RETAIN flag of the PUBLISH packet, or retain_e::no on error.
+     *        )
+     *    \endcode
+     */
+    template <
+        typename CompletionToken =
+            typename asio::default_completion_token<executor_type>::type
+    >
+    decltype(auto) async_receive_with_retain(CompletionToken&& token = {}) {
+        using Signature = void (
+            error_code, std::string, std::string, publish_props, retain_e
+        );
+
+        return asio::async_initiate<CompletionToken, Signature>(
+            initiate_receive<true>(), token
+        );
     }
 
     /**

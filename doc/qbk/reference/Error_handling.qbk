@@ -32,7 +32,7 @@ may complete with, along with the reasons for their occurrence.
         The Client has established a successful connection with a Server, but either the session does not exist or has expired.
         In cases where the Client had previously set up subscriptions to Topics, these subscriptions are also expired.
         Therefore, the Client should re-subscribe.
-        This error code is exclusive to completion handlers associated with [refmem mqtt_client async_receive] calls.
+        Only [refmem mqtt_client async_receive] and [refmem mqtt_client async_receive_with_retain] can complete with this error.
     ]]
     [[`boost::mqtt5::client::error::pid_overrun`] [
         This error code signifies that the Client was unable to allocate a Packet Identifier for

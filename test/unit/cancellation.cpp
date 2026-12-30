@@ -12,6 +12,7 @@
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -20,7 +21,9 @@
 #include <boost/mqtt5.hpp>
 #include <boost/test/unit_test.hpp>
 
+#include <memory>
 #include <type_traits>
+#include <variant>
 
 using namespace boost::mqtt5;
 
@@ -225,6 +228,54 @@ BOOST_AUTO_TEST_CASE(client_cancel_async_receive) {
     run_cancel_op_test<test::client_cancel, test::receive>();
 }
 
+using receive_client = mqtt_client<test::test_stream, std::monostate, std::shared_ptr<noop_logger>>;
+
+template <typename Receive>
+void check_cancel_before_deferred_receive(Receive initiate) {
+    asio::io_context ioc;
+    asio::cancellation_signal signal;
+    std::weak_ptr<noop_logger> logger;
+    auto defer_receive = [&] {
+        auto log = std::make_shared<noop_logger>();
+        logger = log;
+        receive_client c(ioc, {}, log);
+        auto op = (c.*initiate)(asio::deferred);
+        c.cancel();
+        return op;
+    };
+
+    int handlers_called = 0;
+    {
+        auto receive = defer_receive();
+        BOOST_REQUIRE(!logger.expired());
+        std::move(receive)(asio::bind_cancellation_slot(
+            signal.slot(),
+            [&](error_code ec, std::string, std::string, publish_props,
+                retain_e retain = retain_e::no) {
+                ++handlers_called;
+                BOOST_TEST(!signal.slot().has_handler());
+                BOOST_TEST(ec == asio::error::operation_aborted);
+                BOOST_CHECK(retain == retain_e::no);
+            }
+        ));
+    }
+
+    // The slot still refers to the original channel until completion runs.
+    BOOST_TEST(handlers_called == 0);
+    BOOST_TEST(!logger.expired());
+
+    ioc.run();
+    BOOST_TEST(handlers_called == 1);
+    BOOST_TEST(logger.expired());
+}
+
+BOOST_AUTO_TEST_CASE(cancel_before_deferred_receive) {
+    using token = const asio::deferred_t&;
+    auto receive = &receive_client::async_receive<token>;
+    check_cancel_before_deferred_receive(receive);
+    check_cancel_before_deferred_receive(&receive_client::async_receive_with_retain<token>);
+}
+
 BOOST_AUTO_TEST_CASE(signal_emit_async_receive) {
     run_cancel_op_test<test::signal_emit, test::receive>();
 }
@@ -383,7 +434,7 @@ BOOST_FIXTURE_TEST_CASE(buffered_server_disconnect_after_cancel, shared_test_dat
 }
 
 BOOST_AUTO_TEST_CASE(ops_on_non_running_client) {
-    constexpr int expected_handlers_called = 5;
+    constexpr int expected_handlers_called = 6;
     int handlers_called = 0;
 
     asio::io_context ioc;
@@ -430,6 +481,16 @@ BOOST_AUTO_TEST_CASE(ops_on_non_running_client) {
             BOOST_TEST(ec == asio::error::operation_aborted);
             BOOST_TEST(t == "");
             BOOST_TEST(p == "");
+        }
+    );
+
+    c.async_receive_with_retain(
+        [&handlers_called](
+            error_code ec, std::string, std::string, publish_props, retain_e retain
+        ) {
+            ++handlers_called;
+            BOOST_TEST(ec == asio::error::operation_aborted);
+            BOOST_CHECK(retain == retain_e::no);
         }
     );
 

@@ -80,7 +80,8 @@ Below are two examples illustrating how to implement a timeout:
 
 [section:protocol_level_cancellation About protocol-level cancellation]
 In the context of __Client__, the handling of cancellation signals varies across different asynchronous operations.
-Except for [refmem mqtt_client async_receive], all other `async_xxx` operations respond to a terminal cancellation signal by invoking [refmem mqtt_client cancel].
+Except for [refmem mqtt_client async_receive] and [refmem mqtt_client async_receive_with_retain],
+all other `async_xxx` operations respond to a terminal cancellation signal by invoking [refmem mqtt_client cancel].
 These operations will halt the resending of certain packets for total and partial cancellation signals.
 
 It is worth noting that cancelling an `async_xxx` operation during an ongoing protocol exchange is not implemented because of a design decision
