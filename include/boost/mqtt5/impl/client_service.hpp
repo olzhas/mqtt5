@@ -423,6 +423,8 @@ public:
         _ping_timer.cancel();
         _sentry_timer.cancel();
 
+        // close() alone leaves buffered messages available to deferred receives.
+        _rec_channel.reset();
         _rec_channel.close();
         _replies.cancel_unanswered();
         _async_sender.cancel();
