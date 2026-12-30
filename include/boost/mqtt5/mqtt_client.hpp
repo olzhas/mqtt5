@@ -22,6 +22,7 @@
 #include <boost/mqtt5/impl/subscribe_op.hpp>
 #include <boost/mqtt5/impl/unsubscribe_op.hpp>
 
+#include <boost/asio/associated_cancellation_slot.hpp>
 #include <boost/asio/async_result.hpp>
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/deferred.hpp>
@@ -93,6 +94,33 @@ private:
     >;
     using impl_type = std::shared_ptr<client_service_type>;
     impl_type _impl;
+
+    template <bool WithRetain>
+    auto initiate_receive() const {
+        auto initiation = [impl = _impl](auto handler) {
+            auto slot = asio::get_associated_cancellation_slot(handler);
+            // The slot refers to the original channel even while completion is queued.
+            auto complete = asio::deferred([impl, slot](
+                error_code ec, std::string topic, std::string payload,
+                publish_props props, retain_e retain
+            ) mutable {
+                slot.clear();
+                impl.reset();
+                if constexpr (WithRetain)
+                    return asio::deferred.values(
+                        ec, std::move(topic), std::move(payload), std::move(props), retain
+                    );
+                else
+                    return asio::deferred.values(
+                        ec, std::move(topic), std::move(payload), std::move(props)
+                    );
+            });
+            impl->async_channel_receive(complete)(std::move(handler));
+        };
+
+        // A deferred sequence forwards handler associations but has no executor of its own.
+        return asio::bind_executor(get_executor(), std::move(initiation));
+    }
 
 public:
     /**
@@ -847,21 +875,8 @@ public:
             error_code, std::string, std::string, publish_props
         );
 
-        auto initiation = [impl = _impl](auto handler) {
-            auto omit_retain = asio::deferred([](
-                error_code ec, std::string topic, std::string payload,
-                publish_props props, retain_e
-            ) {
-                return asio::deferred.values(
-                    ec, std::move(topic), std::move(payload), std::move(props)
-                );
-            });
-            impl->async_channel_receive(omit_retain)(std::move(handler));
-        };
-
-        // A deferred sequence forwards handler associations but has no executor of its own.
         return asio::async_initiate<CompletionToken, Signature>(
-            asio::bind_executor(get_executor(), std::move(initiation)), token
+            initiate_receive<false>(), token
         );
     }
 
@@ -926,12 +941,8 @@ public:
             error_code, std::string, std::string, publish_props, retain_e
         );
 
-        // Keep the original channel alive if cancel() replaces _impl before initiation.
-        auto initiation = [impl = _impl](auto handler) {
-            impl->async_channel_receive(std::move(handler));
-        };
         return asio::async_initiate<CompletionToken, Signature>(
-            asio::bind_executor(get_executor(), std::move(initiation)), token
+            initiate_receive<true>(), token
         );
     }
 

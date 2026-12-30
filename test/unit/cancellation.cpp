@@ -228,32 +228,48 @@ BOOST_AUTO_TEST_CASE(client_cancel_async_receive) {
     run_cancel_op_test<test::client_cancel, test::receive>();
 }
 
-BOOST_AUTO_TEST_CASE(cancel_before_deferred_receive) {
+template <typename... Args>
+void check_cancel_before_deferred_receive(Args... args) {
     asio::io_context ioc;
+    asio::cancellation_signal signal;
     std::weak_ptr<noop_logger> logger;
-    auto receive = [&] {
+    auto defer_receive = [&] {
         auto log = std::make_shared<noop_logger>();
         logger = log;
         mqtt_client<test::test_stream, std::monostate, decltype(log)> c(ioc, {}, log);
-        auto op = c.async_receive(with_retain, asio::deferred);
+        auto op = c.async_receive(args..., asio::deferred);
         c.cancel();
         return op;
-    }();
+    };
 
-    // Only the deferred operation can still own the original service and its logger.
-    BOOST_REQUIRE(!logger.expired());
     int handlers_called = 0;
-    std::move(receive)([&](
-        error_code ec, std::string, std::string, publish_props, retain_e retain
-    ) {
-        ++handlers_called;
-        BOOST_TEST(ec == asio::error::operation_aborted);
-        BOOST_CHECK(retain == retain_e::no);
-    });
+    {
+        auto receive = defer_receive();
+        BOOST_REQUIRE(!logger.expired());
+        std::move(receive)(asio::bind_cancellation_slot(
+            signal.slot(),
+            [&](error_code ec, std::string, std::string, publish_props,
+                retain_e retain = retain_e::no) {
+                ++handlers_called;
+                BOOST_TEST(!signal.slot().has_handler());
+                BOOST_TEST(ec == asio::error::operation_aborted);
+                BOOST_CHECK(retain == retain_e::no);
+            }
+        ));
+    }
+
+    // The slot still refers to the original channel until completion runs.
     BOOST_TEST(handlers_called == 0);
+    BOOST_TEST(!logger.expired());
 
     ioc.run();
     BOOST_TEST(handlers_called == 1);
+    BOOST_TEST(logger.expired());
+}
+
+BOOST_AUTO_TEST_CASE(cancel_before_deferred_receive) {
+    check_cancel_before_deferred_receive();
+    check_cancel_before_deferred_receive(with_retain);
 }
 
 BOOST_AUTO_TEST_CASE(signal_emit_async_receive) {
