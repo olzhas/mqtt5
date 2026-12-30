@@ -822,6 +822,8 @@ public:
      * The Client will store them internally in the order they were delivered.
      * Calling this function will attempt to receive an Application Message
      * from internal storage.
+     * On success, `publish_props::received_retain` contains the \__RETAIN\__
+     * flag from the fixed header of the received \__PUBLISH\__ packet.
      *
      * \see \ref mqtt_client::async_subscribe
      *

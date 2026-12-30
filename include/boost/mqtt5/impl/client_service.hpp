@@ -474,6 +474,7 @@ public:
 
     bool channel_store(decoders::publish_message message) {
         auto& [topic, packet_id, flags, props, payload] = message;
+        props.received_retain = retain_e(flags & 0b1);
         return _rec_channel.try_send(
             error_code {}, std::move(topic),
             std::move(payload), std::move(props)
