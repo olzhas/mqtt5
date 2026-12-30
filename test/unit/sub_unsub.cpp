@@ -260,6 +260,38 @@ BOOST_FIXTURE_TEST_CASE(mismatched_num_of_suback_rcs, shared_test_data) {
     run_basic_test<test::operation_type::subscribe>(std::move(broker_side));
 }
 
+BOOST_FIXTURE_TEST_CASE(receive_with_retain_session_expired, shared_test_data) {
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .expect(subscribe)
+            .complete_with(success, after(0ms))
+            .reply_with(suback, after(0ms))
+            .reply_with(fail, after(1ms))
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms)); // Session Present is false
+
+    auto body = [this](client_type& c, int& handlers_called) {
+        c.async_subscribe(sub_topics, subscribe_props {}, asio::detached);
+        c.async_receive_with_retain([&](
+            error_code ec, std::string topic, std::string payload,
+            publish_props, retain_e retain
+        ) {
+            ++handlers_called;
+            BOOST_TEST(ec == client::error::session_expired);
+            BOOST_TEST(topic.empty());
+            BOOST_TEST(payload.empty());
+            BOOST_CHECK(retain == retain_e::no);
+            c.cancel();
+        });
+    };
+
+    run_test(std::move(broker_side), std::move(body), 1);
+}
+
 // unsubscribe
 
 BOOST_FIXTURE_TEST_CASE(fail_to_send_unsubscribe, shared_test_data) {

@@ -57,16 +57,21 @@ enum class qos_e : std::uint8_t {
 /**
  * \brief Represents the \__RETAIN\__ flag in the \__PUBLISH\__ packets.
  *
- * \details This flag informs the Server about whether or not it should
- * store the current message.
+ * \details On publication, this flag tells the Server whether to update
+ * the retained message for the Topic. On receipt, it is the \__RETAIN\__
+ * flag sent by the Server.
+ *
+ * The Server sets this flag when sending a retained message on establishment
+ * of a Subscription. With Retain As Published enabled, messages forwarded
+ * to an existing Subscription also keep the flag set by the publisher.
  */
 enum class retain_e : std::uint8_t {
-    /** \brief The Server will replace any existing retained message for this Topic
-     with this message. */
+    /** \brief The flag is set. On publication, the Server stores the message
+     or removes any retained message for the Topic if the Payload is empty. */
     yes = 0b1,
 
-    /** \brief The Server will not store this message and will not remove or replace
-     any existing retained message. */
+    /** \brief The flag is clear. On publication, the Server leaves any
+     retained message for the Topic unchanged. */
     no = 0b0
 };
 
