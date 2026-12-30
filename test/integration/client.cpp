@@ -75,7 +75,7 @@ asio::awaitable<void> test_client(mqtt_client<StreamType, TlsContext>& c) {
     );
     BOOST_TEST_WARN(!sub_ec);
     if (!sub_codes[0])
-        auto [rec, topic, payload, publish_props] = co_await c.async_receive(use_nothrow_awaitable);
+        co_await c.async_receive(use_nothrow_awaitable);
 
     unsubscribe_props unsub_props;
     auto [unsub_ec, unsub_codes, unsuback_props] = co_await c.async_unsubscribe(

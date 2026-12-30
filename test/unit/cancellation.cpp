@@ -94,12 +94,13 @@ void setup_cancel_op_test_case(
         asio::bind_cancellation_slot(
             signal.slot(),
             [&c, &handlers_called](
-                error_code ec, std::string t, std::string p, publish_props
+                error_code ec, std::string t, std::string p, publish_props, retain_e retain
             ) {
                 ++handlers_called; 
                 BOOST_TEST(ec == asio::error::operation_aborted);
                 BOOST_TEST(t == "");
                 BOOST_TEST(p == "");
+                BOOST_CHECK(retain == retain_e::no);
 
                 // right now, emitting a terminal signal on async_receive
                 // does NOT cancel the client
@@ -424,12 +425,13 @@ BOOST_AUTO_TEST_CASE(ops_on_non_running_client) {
 
     c.async_receive(
         [&handlers_called](
-            error_code ec, std::string t, std::string p, publish_props
+            error_code ec, std::string t, std::string p, publish_props, retain_e retain
         ) {
             ++handlers_called;
             BOOST_TEST(ec == asio::error::operation_aborted);
             BOOST_TEST(t == "");
             BOOST_TEST(p == "");
+            BOOST_CHECK(retain == retain_e::no);
         }
     );
 

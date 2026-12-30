@@ -118,11 +118,12 @@ asio::awaitable<void> test_subscription_identifiers() {
     BOOST_TEST_WARN(!ec_2);
     BOOST_TEST_WARN(!rcs[0]);
 
-    auto&& [ec_3, rec_topic, rec_payload, rec_props] =
+    auto&& [ec_3, rec_topic, rec_payload, rec_props, retain] =
         co_await client.async_receive(use_nothrow_awaitable);
     BOOST_TEST_WARN(!ec_3);
     BOOST_TEST_WARN(rec_topic == topic);
     BOOST_TEST_WARN(rec_payload == payload);
+    BOOST_TEST_WARN((retain == retain_e::yes));
     const auto& sub_ids = rec_props[prop::subscription_identifier];
     BOOST_TEST_WARN(!sub_ids.empty());
     if (!sub_ids.empty())
@@ -157,11 +158,12 @@ asio::awaitable<void> test_shared_subscription() {
     BOOST_TEST_WARN(!ec_2);
     BOOST_TEST_WARN(!rc_2);
 
-    auto&& [ec_3, rec_topic, rec_payload, ___] =
+    auto&& [ec_3, rec_topic, rec_payload, ___, retain] =
         co_await client.async_receive(use_nothrow_awaitable);
     BOOST_TEST_WARN(!ec_3);
     BOOST_TEST_WARN(rec_topic == topic);
     BOOST_TEST_WARN(rec_payload == payload);
+    BOOST_TEST_WARN((retain == retain_e::no));
 }
 
 BOOST_AUTO_TEST_CASE(shared_subscription) {

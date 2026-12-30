@@ -168,7 +168,7 @@ void run_test(
             [&](
                 strand_type strand, error_code ec,
                 std::string rec_topic, std::string rec_payload,
-                publish_props
+                publish_props, retain_e
             ) {
                 BOOST_TEST(!ec);
                 BOOST_TEST("t_0" == rec_topic);
