@@ -12,6 +12,7 @@
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -20,7 +21,9 @@
 #include <boost/mqtt5.hpp>
 #include <boost/test/unit_test.hpp>
 
+#include <memory>
 #include <type_traits>
+#include <variant>
 
 using namespace boost::mqtt5;
 
@@ -223,6 +226,34 @@ BOOST_AUTO_TEST_CASE(signal_emit_async_publish) {
 
 BOOST_AUTO_TEST_CASE(client_cancel_async_receive) {
     run_cancel_op_test<test::client_cancel, test::receive>();
+}
+
+BOOST_AUTO_TEST_CASE(cancel_before_deferred_receive) {
+    asio::io_context ioc;
+    std::weak_ptr<noop_logger> logger;
+    auto receive = [&] {
+        auto log = std::make_shared<noop_logger>();
+        logger = log;
+        mqtt_client<test::test_stream, std::monostate, decltype(log)> c(ioc, {}, log);
+        auto op = c.async_receive(with_retain, asio::deferred);
+        c.cancel();
+        return op;
+    }();
+
+    // Only the deferred operation can still own the original service and its logger.
+    BOOST_REQUIRE(!logger.expired());
+    int handlers_called = 0;
+    std::move(receive)([&](
+        error_code ec, std::string, std::string, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(ec == asio::error::operation_aborted);
+        BOOST_CHECK(retain == retain_e::no);
+    });
+    BOOST_TEST(handlers_called == 0);
+
+    ioc.run();
+    BOOST_TEST(handlers_called == 1);
 }
 
 BOOST_AUTO_TEST_CASE(signal_emit_async_receive) {

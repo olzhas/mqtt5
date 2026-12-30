@@ -922,7 +922,17 @@ public:
             typename asio::default_completion_token<executor_type>::type
     >
     decltype(auto) async_receive(with_retain_t, CompletionToken&& token = {}) {
-        return _impl->async_channel_receive(std::forward<CompletionToken>(token));
+        using Signature = void (
+            error_code, std::string, std::string, publish_props, retain_e
+        );
+
+        // Keep the original channel alive if cancel() replaces _impl before initiation.
+        auto initiation = [impl = _impl](auto handler) {
+            impl->async_channel_receive(std::move(handler));
+        };
+        return asio::async_initiate<CompletionToken, Signature>(
+            asio::bind_executor(get_executor(), std::move(initiation)), token
+        );
     }
 
     /**
