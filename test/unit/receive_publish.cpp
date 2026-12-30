@@ -135,6 +135,60 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_qos2, shared_test_data) {
     run_test(std::move(broker_side));
 }
 
+BOOST_FIXTURE_TEST_CASE(receive_with_and_without_retain, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        0, topic, "first", qos_e::at_most_once, retain_e::yes, dup_e::no, {}
+    );
+    auto duplicate = encoders::encode_publish(
+        1, topic, "last", qos_e::at_least_once, retain_e::no, dup_e::yes, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, publish_qos0, duplicate, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(1ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    c.async_receive(with_retain, [&](
+        error_code ec, std::string, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == "first");
+        BOOST_CHECK(retain == retain_e::yes);
+    });
+
+    c.async_receive([&](error_code ec, std::string, std::string p, publish_props) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == payload);
+    });
+
+    c.async_receive(with_retain, [&](
+        error_code ec, std::string, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == "last");
+        BOOST_CHECK(retain == retain_e::no);
+        c.cancel();
+    });
+
+    broker.run(ioc);
+    BOOST_TEST(handlers_called == 3);
+    BOOST_TEST(broker.received_all_expected());
+}
+
 BOOST_FIXTURE_TEST_CASE(receive_publish_properties, shared_test_data) {
     constexpr int expected_handlers_called = 1;
     int handlers_called = 0;

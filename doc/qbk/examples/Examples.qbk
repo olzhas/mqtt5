@@ -36,6 +36,12 @@ This example shows how to use __Client__ as a publisher that publishes sensor re
 This example shows how to use __Client__ as a receiver.
 The __Client__ subscribes and indefinitely receives Application Messages from the Broker.
 
+Pass `boost::mqtt5::with_retain` before the completion token to receive the __RETAIN__ flag
+as the last argument. With Retain As Published enabled, a live message can also have this flag set.
+
+[note The overload without `with_retain` is deprecated. Existing four-argument handlers
+continue to work. To migrate, add the tag and accept a final __RETAIN_E__ argument.]
+
 [receiver]
 [endsect]
 

@@ -60,6 +60,8 @@ asio::awaitable<void> test_default_completion_tokens_impl(
     co_await c.async_unsubscribe("topic", unsub_props);
 
     co_await c.async_receive();
+    [[maybe_unused]] auto [t1, p1, props1] = co_await c.async_receive({});
+    [[maybe_unused]] auto [t2, p2, props2, retain] = co_await c.async_receive(with_retain);
 
     auto dc_props = disconnect_props {};
     co_await c.async_disconnect();

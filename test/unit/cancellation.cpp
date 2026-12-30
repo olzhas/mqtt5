@@ -383,7 +383,7 @@ BOOST_FIXTURE_TEST_CASE(buffered_server_disconnect_after_cancel, shared_test_dat
 }
 
 BOOST_AUTO_TEST_CASE(ops_on_non_running_client) {
-    constexpr int expected_handlers_called = 5;
+    constexpr int expected_handlers_called = 6;
     int handlers_called = 0;
 
     asio::io_context ioc;
@@ -430,6 +430,16 @@ BOOST_AUTO_TEST_CASE(ops_on_non_running_client) {
             BOOST_TEST(ec == asio::error::operation_aborted);
             BOOST_TEST(t == "");
             BOOST_TEST(p == "");
+        }
+    );
+
+    c.async_receive(with_retain,
+        [&handlers_called](
+            error_code ec, std::string, std::string, publish_props, retain_e retain
+        ) {
+            ++handlers_called;
+            BOOST_TEST(ec == asio::error::operation_aborted);
+            BOOST_CHECK(retain == retain_e::no);
         }
     );
 

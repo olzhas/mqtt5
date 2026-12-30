@@ -70,6 +70,16 @@ enum class retain_e : std::uint8_t {
     no = 0b0
 };
 
+/// Tag type for \ref with_retain.
+struct with_retain_t {
+    // Keep async_receive({}) bound to the default completion token.
+    struct init_tag {};
+    explicit constexpr with_retain_t(init_tag) {}
+};
+
+/// Request the \__RETAIN\__ flag from \ref mqtt_client::async_receive.
+inline constexpr with_retain_t with_retain { with_retain_t::init_tag {} };
+
 enum class dup_e : std::uint8_t {
     yes = 0b1, no = 0b0
 };
