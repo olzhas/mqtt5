@@ -548,6 +548,11 @@ public:
         );
     }
 
+    template <typename Handler>
+    bool try_channel_receive(Handler&& handler) {
+        return _rec_channel.try_receive(std::forward<Handler>(handler));
+    }
+
     template <typename CompletionToken>
     decltype(auto) async_channel_receive(CompletionToken&& token) {
         return _rec_channel.async_receive(std::forward<CompletionToken>(token));

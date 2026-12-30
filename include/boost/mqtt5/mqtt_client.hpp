@@ -22,10 +22,16 @@
 #include <boost/mqtt5/impl/subscribe_op.hpp>
 #include <boost/mqtt5/impl/unsubscribe_op.hpp>
 
+#include <boost/asio/associated_allocator.hpp>
 #include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/associated_immediate_executor.hpp>
 #include <boost/asio/async_result.hpp>
+#include <boost/asio/bind_allocator.hpp>
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/bind_executor.hpp>
-#include <boost/asio/deferred.hpp>
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/prepend.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <memory>
@@ -99,26 +105,46 @@ private:
     auto initiate_receive() const {
         auto initiation = [impl = _impl](auto handler) {
             auto slot = asio::get_associated_cancellation_slot(handler);
-            // The slot refers to the original channel even while completion is queued.
-            auto complete = asio::deferred([impl, slot](
+            auto alloc = asio::get_associated_allocator(handler);
+            auto guard = asio::make_work_guard(handler, impl->get_executor());
+            auto immediate_ex = asio::get_associated_immediate_executor(
+                handler, impl->get_executor()
+            );
+            auto complete = [impl, slot, handler = std::move(handler)](
                 error_code ec, std::string topic, std::string payload,
                 publish_props props, retain_e retain
             ) mutable {
                 slot.clear();
                 impl.reset();
                 if constexpr (WithRetain)
-                    return asio::deferred.values(
-                        ec, std::move(topic), std::move(payload), std::move(props), retain
+                    return asio::prepend(
+                        std::move(handler), ec, std::move(topic),
+                        std::move(payload), std::move(props), retain
                     );
                 else
-                    return asio::deferred.values(
-                        ec, std::move(topic), std::move(payload), std::move(props)
+                    return asio::prepend(
+                        std::move(handler), ec, std::move(topic),
+                        std::move(payload), std::move(props)
                     );
-            });
-            impl->async_channel_receive(complete)(std::move(handler));
+            };
+
+            // Only the user handler may run on a custom immediate executor.
+            if (impl->try_channel_receive([&](auto&&... args) {
+                asio::dispatch(immediate_ex, complete(std::move(args)...));
+            }))
+                return;
+
+            // Clear the channel slot on the client executor before dispatching the handler.
+            auto on_receive = [
+                guard = std::move(guard), complete = std::move(complete)
+            ](auto&&... args) mutable {
+                asio::dispatch(guard.get_executor(), complete(std::move(args)...));
+            };
+            impl->async_channel_receive(asio::bind_cancellation_slot(
+                slot, asio::bind_allocator(alloc, std::move(on_receive))
+            ));
         };
 
-        // A deferred sequence forwards handler associations but has no executor of its own.
         return asio::bind_executor(get_executor(), std::move(initiation));
     }
 

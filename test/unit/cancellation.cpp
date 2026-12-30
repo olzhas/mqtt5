@@ -10,6 +10,7 @@
 
 #include <boost/asio/as_tuple.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/cancellation_signal.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/deferred.hpp>
@@ -278,6 +279,45 @@ BOOST_AUTO_TEST_CASE(cancel_before_deferred_receive) {
 
 BOOST_AUTO_TEST_CASE(signal_emit_async_receive) {
     run_cancel_op_test<test::signal_emit, test::receive>();
+}
+
+BOOST_AUTO_TEST_CASE(receive_cleanup_before_bound_handler) {
+    asio::io_context client_ctx, handler_ctx;
+    asio::cancellation_signal plain, retained;
+    mqtt_client<test::test_stream> c(client_ctx);
+    c.brokers("example.invalid").async_run(asio::detached);
+
+    int plain_calls = 0, retained_calls = 0;
+    auto handler = [&](asio::cancellation_signal& signal, int& calls) {
+        return asio::bind_cancellation_slot(signal.slot(), asio::bind_executor(
+            handler_ctx.get_executor(),
+            [&](error_code ec, std::string, std::string, publish_props,
+                retain_e retain = retain_e::no) {
+                ++calls;
+                BOOST_TEST(handler_ctx.get_executor().running_in_this_thread());
+                BOOST_TEST(ec == asio::error::operation_aborted);
+                BOOST_CHECK(retain == retain_e::no);
+            }
+        ));
+    };
+    c.async_receive(handler(plain, plain_calls));
+    c.async_receive_with_retain(handler(retained, retained_calls));
+    BOOST_REQUIRE(plain.slot().has_handler());
+    BOOST_REQUIRE(retained.slot().has_handler());
+
+    plain.emit(asio::cancellation_type_t::partial);
+    retained.emit(asio::cancellation_type_t::total);
+    client_ctx.poll();
+    BOOST_TEST(!plain.slot().has_handler());
+    BOOST_TEST(!retained.slot().has_handler());
+    BOOST_TEST(plain_calls == 0);
+    BOOST_TEST(retained_calls == 0);
+
+    handler_ctx.poll();
+    BOOST_TEST(plain_calls == 1);
+    BOOST_TEST(retained_calls == 1);
+    c.cancel();
+    client_ctx.run();
 }
 
 BOOST_AUTO_TEST_CASE(client_cancel_async_subscribe) {
