@@ -14,6 +14,7 @@
 #include <boost/mqtt5/types.hpp>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/test/unit_test.hpp>
@@ -133,6 +134,111 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_qos2, shared_test_data) {
         .complete_with(success, after(1ms));
 
     run_test(std::move(broker_side));
+}
+
+BOOST_FIXTURE_TEST_CASE(receive_with_and_without_retain, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        0, topic, "first", qos_e::at_most_once, retain_e::yes, dup_e::no, {}
+    );
+    auto duplicate = encoders::encode_publish(
+        1, topic, "last", qos_e::at_least_once, retain_e::no, dup_e::yes, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, publish_qos0, duplicate, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(1ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    c.async_receive(with_retain, [&](
+        error_code ec, std::string, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == "first");
+        BOOST_CHECK(retain == retain_e::yes);
+    });
+
+    c.async_receive([&](error_code ec, std::string, std::string p, publish_props) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == payload);
+    });
+
+    c.async_receive(with_retain, [&](
+        error_code ec, std::string, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == "last");
+        BOOST_CHECK(retain == retain_e::no);
+        c.cancel();
+    });
+
+    broker.run(ioc);
+    BOOST_TEST(handlers_called == 3);
+    BOOST_TEST(broker.received_all_expected());
+}
+
+BOOST_FIXTURE_TEST_CASE(cancel_discards_buffered_publishes, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        1, topic, payload, qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(publish_qos0, retained, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(0ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+    auto receive = c.async_receive(asio::deferred);
+    auto receive_retained = c.async_receive(with_retain, asio::deferred);
+
+    test::test_timer timer(ioc.get_executor(), 50ms);
+    timer.async_wait([&](error_code) {
+        BOOST_REQUIRE(broker.received_all_expected());
+        c.cancel();
+    });
+    broker.run(ioc);
+    ioc.restart();
+
+    int handlers_called = 0;
+    std::move(receive)([&](error_code ec, std::string t, std::string p, publish_props) {
+        ++handlers_called;
+        BOOST_TEST(ec == asio::error::operation_aborted);
+        BOOST_TEST(t.empty());
+        BOOST_TEST(p.empty());
+    });
+    std::move(receive_retained)([&](
+        error_code ec, std::string t, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(ec == asio::error::operation_aborted);
+        BOOST_TEST(t.empty());
+        BOOST_TEST(p.empty());
+        BOOST_CHECK(retain == retain_e::no);
+    });
+
+    ioc.run();
+    BOOST_TEST(handlers_called == 2);
 }
 
 BOOST_FIXTURE_TEST_CASE(receive_publish_properties, shared_test_data) {
