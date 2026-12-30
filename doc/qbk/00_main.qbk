@@ -127,6 +127,7 @@
 
 [def __ERROR_CODE__ [reflink2 error_code `boost::mqtt5::error_code`]]
 [def __REASON_CODE__ [reflink2 reason_code `boost::mqtt5::reason_code`]]
+[def __RETAIN_E__ [reflink2 retain_e `boost::mqtt5::retain_e`]]
 
 [def __REASON_CODES__ [reflink Reason_codes `Reason Codes`]]
 [def __ERROR_HANDLING__ [reflink Error_handling `Error handling`]]

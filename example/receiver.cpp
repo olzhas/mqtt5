@@ -90,7 +90,8 @@ boost::asio::awaitable<void> subscribe_and_receive(
 
     for (;;) {
         // Receive an Appplication Message from the subscribed Topic(s).
-        auto&& [ec, topic, payload, publish_props] = co_await client.async_receive(use_nothrow_awaitable);
+        auto&& [ec, topic, payload, publish_props, retain] =
+            co_await client.async_receive(use_nothrow_awaitable);
 
         if (ec == boost::mqtt5::client::error::session_expired) {
             // The Client has reconnected, and the prior session has expired.
@@ -105,6 +106,7 @@ boost::asio::awaitable<void> subscribe_and_receive(
         std::cout << "Received message from the Broker" << std::endl;
         std::cout << "\t topic: " << topic << std::endl;
         std::cout << "\t payload: " << payload << std::endl;
+        std::cout << "\t RETAIN: " << (retain == boost::mqtt5::retain_e::yes) << std::endl;
     }
 
     co_return;

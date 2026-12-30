@@ -251,7 +251,7 @@ void run_receive_test(
     for (int i = 0; i < num_of_receives; ++i)
         c.async_receive([&](
             error_code ec,
-            std::string topic, std::string payload, publish_props props
+            std::string topic, std::string payload, publish_props props, retain_e
         ) {
             handlers_called++;
             verify_fun(ec, topic, payload, props);

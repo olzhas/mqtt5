@@ -822,6 +822,9 @@ public:
      * The Client will store them internally in the order they were delivered.
      * Calling this function will attempt to receive an Application Message
      * from internal storage.
+     * The \__RETAIN\__ flag is reported as sent by the Broker. If the
+     * \ref subscribe_options::retain_as_published option is enabled, the flag
+     * can also be set on messages forwarded to an existing Subscription.
      *
      * \see \ref mqtt_client::async_subscribe
      *
@@ -838,6 +841,7 @@ public:
      *            std::string,    // Topic, the origin of the Application Message.
      *            std::string,    // Payload, the content of the Application Message.
      *            __PUBLISH_PROPS__, // Properties received in the PUBLISH packet.
+     *            __RETAIN_E__    // RETAIN flag of the PUBLISH packet, or retain_e::no on error.
      *        )
      *    \endcode
      *

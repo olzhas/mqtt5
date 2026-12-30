@@ -78,7 +78,8 @@ int main(int argc, char** argv) {
             boost::mqtt5::error_code /* timer_ec */, // timer.async_wait(...) handler signature
             // client.async_receive(...) handler signature
             boost::mqtt5::error_code receive_ec, 
-            std::string topic, std::string payload, boost::mqtt5::publish_props /* props */
+            std::string topic, std::string payload,
+            boost::mqtt5::publish_props /* props */, boost::mqtt5::retain_e /* retain */
         ) {
             if (ord[0] == 1) {
                 std::cout << "Received a message!" << std::endl;
