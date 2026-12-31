@@ -14,6 +14,7 @@
 #include <boost/mqtt5/types.hpp>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/bind_immediate_executor.hpp>
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
@@ -188,6 +189,54 @@ BOOST_FIXTURE_TEST_CASE(receive_with_and_without_retain, shared_test_data) {
     broker.run(ioc);
     BOOST_TEST(handlers_called == 3);
     BOOST_TEST(broker.received_all_expected());
+}
+
+BOOST_FIXTURE_TEST_CASE(buffered_receive_with_retain_immediate_executor, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        1, topic, payload, qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(0ms));
+
+    asio::io_context client_ctx, immediate_ctx;
+    auto& broker = asio::make_service<test::test_broker>(
+        client_ctx, client_ctx.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(client_ctx);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    auto handler = asio::bind_immediate_executor(
+        immediate_ctx.get_executor(),
+        [&](error_code ec, std::string t, std::string p, publish_props, retain_e retain) {
+            ++handlers_called;
+            BOOST_TEST(immediate_ctx.get_executor().running_in_this_thread());
+            BOOST_TEST(!ec);
+            BOOST_TEST(t == topic);
+            BOOST_TEST(p == payload);
+            BOOST_CHECK(retain == retain_e::yes);
+        }
+    );
+
+    // Wait until PUBACK has completed and the PUBLISH is buffered.
+    test::test_timer timer(client_ctx.get_executor(), 50ms);
+    timer.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        c.async_receive_with_retain(std::move(handler));
+        c.cancel();
+    });
+    broker.run(client_ctx);
+    BOOST_TEST(handlers_called == 0);
+
+    immediate_ctx.poll();
+    BOOST_TEST(handlers_called == 1);
 }
 
 BOOST_FIXTURE_TEST_CASE(cancel_discards_buffered_publishes, shared_test_data) {
