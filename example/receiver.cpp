@@ -81,14 +81,16 @@ boost::asio::awaitable<void> subscribe_and_receive(
         .credentials(cfg.client_id) // Set the Client Identifier. (optional)
         .async_run(boost::asio::detached); // Start the client.
 
-    // Check that the subscription succeeded before waiting for messages.
+    // Before attempting to receive an Application Message from the Topic we just subscribed to,
+    // it is advisable to verify that the subscription succeeded.
+    // It is not recommended to call mqtt_client::async_receive if you do not have any
+    // subscription established as the corresponding handler will never be invoked.
     if (!(co_await subscribe(client)))
         co_return;
 
     for (;;) {
-        // Receive an Application Message and the RETAIN flag sent by the Broker.
-        auto&& [ec, topic, payload, publish_props, retain] =
-            co_await client.async_receive_with_retain(use_nothrow_awaitable);
+        // Receive an Appplication Message from the subscribed Topic(s).
+        auto&& [ec, topic, payload, publish_props] = co_await client.async_receive(use_nothrow_awaitable);
 
         if (ec == boost::mqtt5::client::error::session_expired) {
             // The Client has reconnected, and the prior session has expired.
@@ -103,7 +105,6 @@ boost::asio::awaitable<void> subscribe_and_receive(
         std::cout << "Received message from the Broker" << std::endl;
         std::cout << "\t topic: " << topic << std::endl;
         std::cout << "\t payload: " << payload << std::endl;
-        std::cout << "\t RETAIN: " << (retain == boost::mqtt5::retain_e::yes) << std::endl;
     }
 
     co_return;

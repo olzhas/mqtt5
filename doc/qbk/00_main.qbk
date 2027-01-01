@@ -138,6 +138,7 @@
 [import ../../example/hello_world_over_websocket_tls.cpp]
 [import ../../example/publisher.cpp]
 [import ../../example/receiver.cpp]
+[import ../../example/receiver_with_retain.cpp]
 [import ../../example/multiflight_client.cpp]
 [import ../../example/timeout_with_parallel_group.cpp]
 [import ../../example/timeout_with_awaitable_operators.cpp]
