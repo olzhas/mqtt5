@@ -916,8 +916,10 @@ public:
      *
      * \param token Completion token that will be used to produce a
      * completion handler. The handler will be invoked when the operation completes.
-     * On immediate completion, invocation of the handler will be performed in a manner
-     * equivalent to using \__POST\__.
+     * If an Application Message is already buffered, the Client dispatches the
+     * handler through its associated immediate executor. By default, this is
+     * equivalent to using \__POST\__. An executor bound with
+     * `boost::asio::bind_immediate_executor` may run the handler inline.
      *
      * \par Handler signature
      * The handler signature for this operation:
@@ -969,7 +971,7 @@ public:
      *
      * \details This function consumes the next message from the same queue as
      * \ref mqtt_client::async_receive and has the same completion conditions,
-     * error codes and cancellation support.
+     * immediate executor behavior, error codes and cancellation support.
      *
      * The last handler argument is the \__RETAIN\__ flag as sent by the Broker.
      * If \ref subscribe_options::retain_as_published is enabled, the flag can
