@@ -177,7 +177,7 @@ private:
             auto on_receive = [
                 guard = std::move(guard), complete = std::move(complete)
             ](auto&&... args) mutable {
-                // Dispatch once so a later buffered receive cannot overtake this one.
+                // Avoid a second dispatch to the handler's bound executor.
                 asio::dispatch(asio::bind_executor(
                     guard.get_executor(), complete(std::move(args)...)
                 ));
