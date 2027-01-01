@@ -171,7 +171,10 @@ private:
             auto on_receive = [
                 guard = std::move(guard), complete = std::move(complete)
             ](auto&&... args) mutable {
-                asio::dispatch(guard.get_executor(), complete(std::move(args)...));
+                // Dispatch once so a later buffered receive cannot overtake this one.
+                asio::dispatch(asio::bind_executor(
+                    guard.get_executor(), complete(std::move(args)...)
+                ));
             };
             impl->async_channel_receive(asio::bind_cancellation_slot(
                 slot, asio::bind_allocator(alloc, std::move(on_receive))

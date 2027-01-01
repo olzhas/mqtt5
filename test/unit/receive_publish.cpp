@@ -14,11 +14,14 @@
 #include <boost/mqtt5/types.hpp>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/bind_executor.hpp>
 #include <boost/asio/bind_immediate_executor.hpp>
 #include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/execution/blocking.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/packaged_task.hpp>
+#include <boost/asio/require.hpp>
 #include <boost/test/unit_test.hpp>
 
 #include <cstdint>
@@ -239,6 +242,72 @@ BOOST_FIXTURE_TEST_CASE(receive_with_and_without_retain, shared_test_data) {
     broker.run(ioc);
     BOOST_TEST(handlers_called == 3);
     BOOST_TEST(broker.received_all_expected());
+}
+
+void check_receive_order(bool with_retain) {
+    shared_test_data data;
+    auto retained = encoders::encode_publish(
+        1, data.topic, "second", qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(data.connect)
+            .complete_with(data.success, after(0ms))
+            .reply_with(data.connack, after(0ms))
+        .send(data.publish_qos0, retained, after(30ms))
+        .expect(data.puback)
+            .complete_with(data.success, after(0ms));
+
+    asio::io_context client_ctx, handler_ctx;
+    auto& broker = asio::make_service<test::test_broker>(
+        client_ctx, client_ctx.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(client_ctx);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    auto ex = asio::require(handler_ctx.get_executor(), asio::execution::blocking.never);
+    int handlers_called = 0;
+    auto receive = [&](int position) {
+        auto handler = asio::bind_executor(ex, [&, position](
+            error_code ec, std::string, std::string p, publish_props,
+            retain_e retain = retain_e::no
+        ) {
+            ++handlers_called;
+            BOOST_TEST(ex.running_in_this_thread());
+            BOOST_TEST(!ec);
+            BOOST_TEST(handlers_called == position);
+            BOOST_TEST(p == (position == 1 ? data.payload : "second"));
+            if (with_retain)
+                BOOST_CHECK(retain == (position == 1 ? retain_e::no : retain_e::yes));
+        });
+        if (with_retain)
+            c.async_receive_with_retain(std::move(handler));
+        else
+            c.async_receive(std::move(handler));
+    };
+
+    receive(1);
+    test::test_timer timer(client_ctx.get_executor(), 50ms);
+    timer.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        receive(2);
+        c.cancel();
+    });
+    broker.run(client_ctx);
+    BOOST_TEST(handlers_called == 0);
+
+    // Drain the handler executor only once both completions are queued.
+    handler_ctx.poll();
+    BOOST_TEST(handlers_called == 2);
+}
+
+BOOST_AUTO_TEST_CASE(pending_then_buffered_receive_order) {
+    check_receive_order(false);
+}
+
+BOOST_AUTO_TEST_CASE(pending_then_buffered_receive_with_retain_order) {
+    check_receive_order(true);
 }
 
 enum class receive_state { stopped, pending, buffered };
