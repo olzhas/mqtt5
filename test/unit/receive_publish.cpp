@@ -139,6 +139,54 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_qos2, shared_test_data) {
     run_test(std::move(broker_side));
 }
 
+BOOST_FIXTURE_TEST_CASE(receive_publish_qos2_with_retain, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        1, topic, payload, qos_e::exactly_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, after(30ms))
+        .expect(pubrec)
+            .complete_with(success, after(1ms))
+            .reply_with(pubrel, after(2ms))
+        .expect(pubcomp)
+            .complete_with(success, after(12ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    c.async_receive_with_retain([&](
+        error_code ec, std::string t, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(t == topic);
+        BOOST_TEST(p == payload);
+        BOOST_CHECK(retain == retain_e::yes);
+    });
+
+    // The broker sees PUBCOMP at 32ms, but its write completes at 44ms.
+    test::test_timer pending(ioc.get_executor(), 43ms);
+    pending.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        BOOST_TEST(handlers_called == 0);
+    });
+
+    test::test_timer finish(ioc.get_executor(), 60ms);
+    finish.async_wait([&](error_code) { c.cancel(); });
+    broker.run(ioc);
+    BOOST_TEST(handlers_called == 1);
+}
+
 BOOST_FIXTURE_TEST_CASE(receive_with_and_without_retain, shared_test_data) {
     auto retained = encoders::encode_publish(
         0, topic, "first", qos_e::at_most_once, retain_e::yes, dup_e::no, {}
