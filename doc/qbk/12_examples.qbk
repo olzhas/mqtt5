@@ -19,6 +19,10 @@ The following list contains all the examples that showcase how to use the __Clie
         [Shows how to use the __Client__ as a receiver. The __Client__ subscribes and indefinitely receives Application Messages from the Broker.]
     ]
     [
+        [[link mqtt5.receiver_with_retain receiver_with_retain.cpp]]
+        [Prints the Topic, Payload and __RETAIN__ flag of each Application Message received from the Broker.]
+    ]
+    [
         [[link mqtt5.hello_world_over_tcp hello_world_over_tcp.cpp]]
         [Publishes a "Hello World" message via TCP/IP.]
     ]

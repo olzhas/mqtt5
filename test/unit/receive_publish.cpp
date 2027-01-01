@@ -14,11 +14,18 @@
 #include <boost/mqtt5/types.hpp>
 
 #include <boost/algorithm/string/join.hpp>
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/bind_immediate_executor.hpp>
+#include <boost/asio/deferred.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/execution/blocking.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/packaged_task.hpp>
+#include <boost/asio/require.hpp>
 #include <boost/test/unit_test.hpp>
 
 #include <cstdint>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -133,6 +140,442 @@ BOOST_FIXTURE_TEST_CASE(receive_publish_qos2, shared_test_data) {
         .complete_with(success, after(1ms));
 
     run_test(std::move(broker_side));
+}
+
+BOOST_FIXTURE_TEST_CASE(receive_publish_qos2_with_retain, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        1, topic, payload, qos_e::exactly_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, after(30ms))
+        .expect(pubrec)
+            .complete_with(success, after(1ms))
+            .reply_with(pubrel, after(2ms))
+        .expect(pubcomp)
+            .complete_with(success, after(12ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    c.async_receive_with_retain([&](
+        error_code ec, std::string t, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(t == topic);
+        BOOST_TEST(p == payload);
+        BOOST_CHECK(retain == retain_e::yes);
+    });
+
+    // The broker sees PUBCOMP at 32ms, but its write completes at 44ms.
+    test::test_timer pending(ioc.get_executor(), 43ms);
+    pending.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        BOOST_TEST(handlers_called == 0);
+    });
+
+    test::test_timer finish(ioc.get_executor(), 60ms);
+    finish.async_wait([&](error_code) { c.cancel(); });
+    broker.run(ioc);
+    BOOST_TEST(handlers_called == 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(receive_with_and_without_retain, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        0, topic, "first", qos_e::at_most_once, retain_e::yes, dup_e::no, {}
+    );
+    auto duplicate = encoders::encode_publish(
+        1, topic, "last", qos_e::at_least_once, retain_e::no, dup_e::yes, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, publish_qos0, duplicate, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(1ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    c.async_receive_with_retain([&](
+        error_code ec, std::string, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == "first");
+        BOOST_CHECK(retain == retain_e::yes);
+    });
+
+    c.async_receive([&](error_code ec, std::string, std::string p, publish_props) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == payload);
+    });
+
+    c.async_receive_with_retain([&](
+        error_code ec, std::string, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(!ec);
+        BOOST_TEST(p == "last");
+        BOOST_CHECK(retain == retain_e::no);
+        c.cancel();
+    });
+
+    broker.run(ioc);
+    BOOST_TEST(handlers_called == 3);
+    BOOST_TEST(broker.received_all_expected());
+}
+
+void check_receive_order(bool with_retain) {
+    shared_test_data data;
+    auto retained = encoders::encode_publish(
+        1, data.topic, "second", qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(data.connect)
+            .complete_with(data.success, after(0ms))
+            .reply_with(data.connack, after(0ms))
+        .send(data.publish_qos0, retained, after(30ms))
+        .expect(data.puback)
+            .complete_with(data.success, after(0ms));
+
+    asio::io_context client_ctx, handler_ctx;
+    auto& broker = asio::make_service<test::test_broker>(
+        client_ctx, client_ctx.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(client_ctx);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    auto ex = asio::require(handler_ctx.get_executor(), asio::execution::blocking.never);
+    int handlers_called = 0;
+    auto receive = [&](int position) {
+        auto handler = asio::bind_executor(ex, [&, position](
+            error_code ec, std::string, std::string p, publish_props,
+            retain_e retain = retain_e::no
+        ) {
+            ++handlers_called;
+            BOOST_TEST(ex.running_in_this_thread());
+            BOOST_TEST(!ec);
+            BOOST_TEST(handlers_called == position);
+            BOOST_TEST(p == (position == 1 ? data.payload : "second"));
+            if (with_retain)
+                BOOST_CHECK(retain == (position == 1 ? retain_e::no : retain_e::yes));
+        });
+        if (with_retain)
+            c.async_receive_with_retain(std::move(handler));
+        else
+            c.async_receive(std::move(handler));
+    };
+
+    receive(1);
+    test::test_timer timer(client_ctx.get_executor(), 50ms);
+    timer.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        receive(2);
+        c.cancel();
+    });
+    broker.run(client_ctx);
+    BOOST_TEST(handlers_called == 0);
+
+    // Drain the handler executor only once both completions are queued.
+    handler_ctx.poll();
+    BOOST_TEST(handlers_called == 2);
+}
+
+BOOST_AUTO_TEST_CASE(pending_then_buffered_receive_order) {
+    check_receive_order(false);
+}
+
+BOOST_AUTO_TEST_CASE(pending_then_buffered_receive_with_retain_order) {
+    check_receive_order(true);
+}
+
+void check_client_receive_order(bool with_retain) {
+    shared_test_data data;
+    auto publish = [&](uint16_t id, retain_e retain = retain_e::no) {
+        return encoders::encode_publish(
+            id, data.topic, std::to_string(id), qos_e::at_least_once, retain, dup_e::no, {}
+        );
+    };
+    auto ack = [](uint16_t id) {
+        return encoders::encode_puback(id, uint8_t(0), {});
+    };
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(data.connect)
+            .complete_with(data.success, after(0ms))
+            .reply_with(data.connack, after(0ms))
+        .send(data.publish_qos1, publish(2), publish(3), publish(4, retain_e::yes), after(30ms))
+        .expect(data.puback)
+            .complete_with(data.success, after(10ms))
+        .expect(ack(2), ack(3), ack(4))
+            .complete_with(data.success, after(10ms));
+
+    asio::io_context ioc;
+    auto ex = ioc.get_executor();
+    auto& broker = asio::make_service<test::test_broker>(ioc, ex, std::move(broker_side));
+    mqtt_client<test::test_stream> c(asio::require(ex, asio::execution::blocking.never));
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    std::string order;
+    auto receive = [&](int id) {
+        auto handler = [&, id](
+            error_code ec, std::string, std::string p, publish_props,
+            retain_e retain = retain_e::no
+        ) {
+            BOOST_TEST(!ec);
+            BOOST_TEST(p == std::to_string(id));
+            order += p;
+            if (with_retain)
+                BOOST_CHECK(retain == (id == 4 ? retain_e::yes : retain_e::no));
+        };
+        if (with_retain)
+            c.async_receive_with_retain(handler);
+        else
+            c.async_receive(handler);
+    };
+
+    c.async_receive(asio::detached);
+    // PUBACKs 2-4 complete together. Start receive 4 from the inline
+    // callback for 2 while the pending completion for 3 is still queued.
+    c.async_receive(asio::bind_executor(ex, [&](error_code ec, auto, auto, auto) {
+        BOOST_REQUIRE(!ec);
+        receive(4);
+    }));
+    receive(3);
+
+    test::test_timer finish(ex, 60ms);
+    finish.async_wait([&](error_code) { c.cancel(); });
+    broker.run(ioc);
+    BOOST_TEST(broker.received_all_expected());
+    BOOST_TEST(order == "34");
+}
+
+BOOST_AUTO_TEST_CASE(client_blocking_never_receive_order) {
+    check_client_receive_order(false);
+}
+
+BOOST_AUTO_TEST_CASE(client_blocking_never_receive_with_retain_order) {
+    check_client_receive_order(true);
+}
+
+enum class receive_state { stopped, pending, buffered };
+
+void check_packaged_receive(receive_state state, bool with_retain) {
+    shared_test_data data;
+    test::msg_exchange broker_side;
+    if (state != receive_state::stopped) {
+        auto retained = encoders::encode_publish(
+            1, data.topic, data.payload, qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+        );
+        broker_side
+            .expect(data.connect)
+                .complete_with(data.success, after(0ms))
+                .reply_with(data.connack, after(0ms))
+            .send(retained, after(30ms))
+            .expect(data.puback)
+                .complete_with(data.success, after(0ms));
+    }
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    if (state != receive_state::stopped)
+        c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    auto check = [&](
+        error_code ec, std::string t, std::string p, publish_props,
+        retain_e retain = retain_e::no
+    ) {
+        ++handlers_called;
+        if (state == receive_state::stopped) {
+            BOOST_TEST(ec == asio::error::operation_aborted);
+            if (with_retain)
+                BOOST_CHECK(retain == retain_e::no);
+        }
+        else {
+            BOOST_TEST(!ec);
+            BOOST_TEST(t == data.topic);
+            BOOST_TEST(p == data.payload);
+            if (with_retain)
+                BOOST_CHECK(retain == retain_e::yes);
+        }
+    };
+
+    auto receive = [&] {
+        if (with_retain)
+            return c.async_receive_with_retain(std::packaged_task<void (
+                error_code, std::string, std::string, publish_props, retain_e
+            )>(check));
+        return c.async_receive(std::packaged_task<void (
+            error_code, std::string, std::string, publish_props
+        )>(check));
+    };
+
+    std::future<void> result;
+    if (state != receive_state::buffered)
+        result = receive();
+
+    test::test_timer timer(ioc.get_executor(), 50ms);
+    timer.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        if (state == receive_state::buffered)
+            result = receive();
+        c.cancel();
+    });
+    broker.run(ioc);
+
+    BOOST_REQUIRE(result.valid());
+    BOOST_REQUIRE(result.wait_for(0ms) == std::future_status::ready);
+    result.get();
+    BOOST_TEST(handlers_called == 1);
+}
+
+BOOST_AUTO_TEST_CASE(packaged_task_receive_stopped) {
+    check_packaged_receive(receive_state::stopped, false);
+}
+
+BOOST_AUTO_TEST_CASE(packaged_task_receive_with_retain_stopped) {
+    check_packaged_receive(receive_state::stopped, true);
+}
+
+BOOST_AUTO_TEST_CASE(packaged_task_receive_pending) {
+    check_packaged_receive(receive_state::pending, false);
+}
+
+BOOST_AUTO_TEST_CASE(packaged_task_receive_with_retain_pending) {
+    check_packaged_receive(receive_state::pending, true);
+}
+
+BOOST_AUTO_TEST_CASE(packaged_task_receive_buffered) {
+    check_packaged_receive(receive_state::buffered, false);
+}
+
+BOOST_AUTO_TEST_CASE(packaged_task_receive_with_retain_buffered) {
+    check_packaged_receive(receive_state::buffered, true);
+}
+
+BOOST_FIXTURE_TEST_CASE(buffered_receive_with_retain_immediate_executor, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        1, topic, payload, qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(retained, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(0ms));
+
+    asio::io_context client_ctx, immediate_ctx;
+    auto& broker = asio::make_service<test::test_broker>(
+        client_ctx, client_ctx.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(client_ctx);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    int handlers_called = 0;
+    auto handler = asio::bind_immediate_executor(
+        immediate_ctx.get_executor(),
+        [&](error_code ec, std::string t, std::string p, publish_props, retain_e retain) {
+            ++handlers_called;
+            BOOST_TEST(immediate_ctx.get_executor().running_in_this_thread());
+            BOOST_TEST(!ec);
+            BOOST_TEST(t == topic);
+            BOOST_TEST(p == payload);
+            BOOST_CHECK(retain == retain_e::yes);
+        }
+    );
+
+    // Wait until PUBACK has completed and the PUBLISH is buffered.
+    test::test_timer timer(client_ctx.get_executor(), 50ms);
+    timer.async_wait([&](error_code ec) {
+        BOOST_REQUIRE(!ec);
+        BOOST_REQUIRE(broker.received_all_expected());
+        c.async_receive_with_retain(std::move(handler));
+        c.cancel();
+    });
+    broker.run(client_ctx);
+    BOOST_TEST(handlers_called == 0);
+
+    immediate_ctx.poll();
+    BOOST_TEST(handlers_called == 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(cancel_discards_buffered_publishes, shared_test_data) {
+    auto retained = encoders::encode_publish(
+        1, topic, payload, qos_e::at_least_once, retain_e::yes, dup_e::no, {}
+    );
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(connect)
+            .complete_with(success, after(0ms))
+            .reply_with(connack, after(0ms))
+        .send(publish_qos0, retained, after(30ms))
+        .expect(puback)
+            .complete_with(success, after(0ms));
+
+    asio::io_context ioc;
+    auto& broker = asio::make_service<test::test_broker>(
+        ioc, ioc.get_executor(), std::move(broker_side)
+    );
+    mqtt_client<test::test_stream> c(ioc);
+    c.brokers("127.0.0.1").async_run(asio::detached);
+    auto receive = c.async_receive(asio::deferred);
+    auto receive_retained = c.async_receive_with_retain(asio::deferred);
+
+    test::test_timer timer(ioc.get_executor(), 50ms);
+    timer.async_wait([&](error_code) {
+        BOOST_REQUIRE(broker.received_all_expected());
+        c.cancel();
+    });
+    broker.run(ioc);
+    ioc.restart();
+
+    int handlers_called = 0;
+    std::move(receive)([&](error_code ec, std::string t, std::string p, publish_props) {
+        ++handlers_called;
+        BOOST_TEST(ec == asio::error::operation_aborted);
+        BOOST_TEST(t.empty());
+        BOOST_TEST(p.empty());
+    });
+    std::move(receive_retained)([&](
+        error_code ec, std::string t, std::string p, publish_props, retain_e retain
+    ) {
+        ++handlers_called;
+        BOOST_TEST(ec == asio::error::operation_aborted);
+        BOOST_TEST(t.empty());
+        BOOST_TEST(p.empty());
+        BOOST_CHECK(retain == retain_e::no);
+    });
+
+    ioc.run();
+    BOOST_TEST(handlers_called == 2);
 }
 
 BOOST_FIXTURE_TEST_CASE(receive_publish_properties, shared_test_data) {

@@ -39,6 +39,15 @@ The __Client__ subscribes and indefinitely receives Application Messages from th
 [receiver]
 [endsect]
 
+[section:receiver_with_retain Receiving the RETAIN flag]
+[refmem mqtt_client async_receive_with_retain] receives from the same queue as [refmem mqtt_client async_receive]
+and provides the __RETAIN__ flag as a final __RETAIN_E__ argument.
+The Broker sets this flag when it sends a retained message on subscription.
+This example enables Retain As Published, so live messages also keep the flag set by the publisher.
+
+[receiver_with_retain]
+[endsect]
+
 [section:multiflight_client The multiflight Client]
 This example shows how to use __Client__ to simultaneously dispatch multiple requests.
 

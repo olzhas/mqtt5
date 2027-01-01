@@ -229,7 +229,7 @@ private:
     using receive_channel = asio::experimental::basic_channel<
         executor_type,
         channel_traits<>,
-        void (error_code, std::string, std::string, publish_props)
+        void (error_code, std::string, std::string, publish_props, retain_e)
     >;
 
     template <typename ClientService, typename Handler>
@@ -423,6 +423,8 @@ public:
         _ping_timer.cancel();
         _sentry_timer.cancel();
 
+        // close() alone leaves buffered messages available to deferred receives.
+        _rec_channel.reset();
         _rec_channel.close();
         _replies.cancel_unanswered();
         _async_sender.cancel();
@@ -476,13 +478,13 @@ public:
         auto& [topic, packet_id, flags, props, payload] = message;
         return _rec_channel.try_send(
             error_code {}, std::move(topic),
-            std::move(payload), std::move(props)
+            std::move(payload), std::move(props), retain_e(flags & 0b1)
         );
     }
 
     bool channel_store_error(error_code ec) {
         return _rec_channel.try_send(
-            ec, std::string {}, std::string {}, publish_props {}
+            ec, std::string {}, std::string {}, publish_props {}, retain_e::no
         );
     }
 
@@ -544,6 +546,11 @@ public:
         return asio::async_initiate<CompletionToken, Signature>(
             initiation, token, std::ref(*this), code, packet_id
         );
+    }
+
+    template <typename Handler>
+    bool try_channel_receive(Handler&& handler) {
+        return _rec_channel.try_receive(std::forward<Handler>(handler));
     }
 
     template <typename CompletionToken>

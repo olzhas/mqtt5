@@ -22,14 +22,57 @@
 #include <boost/mqtt5/impl/subscribe_op.hpp>
 #include <boost/mqtt5/impl/unsubscribe_op.hpp>
 
+#include <boost/asio/associated_allocator.hpp>
+#include <boost/asio/associated_cancellation_slot.hpp>
+#include <boost/asio/associated_immediate_executor.hpp>
+#include <boost/asio/associator.hpp>
 #include <boost/asio/async_result.hpp>
+#include <boost/asio/bind_allocator.hpp>
+#include <boost/asio/bind_cancellation_slot.hpp>
+#include <boost/asio/bind_executor.hpp>
+#include <boost/asio/dispatch.hpp>
+#include <boost/asio/execution/blocking.hpp>
+#include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/prefer.hpp>
+#include <boost/asio/prepend.hpp>
 #include <boost/system/error_code.hpp>
 
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant> // std::monostate
 #include <vector>
+
+namespace boost::mqtt5::detail {
+
+// Prevent dispatch from initiating the handler (e.g. std::packaged_task) twice.
+template <typename Handler>
+struct receive_handler {
+    Handler handler;
+
+    template <typename... Args>
+    void operator()(Args&&... args) {
+        std::move(handler)(std::forward<Args>(args)...);
+    }
+};
+
+} // end namespace boost::mqtt5::detail
+
+template <
+    template <typename, typename> class Associator,
+    typename Handler, typename Default
+>
+struct boost::asio::associator<
+    Associator, boost::mqtt5::detail::receive_handler<Handler>, Default
+> : Associator<Handler, Default> {
+    template <typename... Args>
+    static decltype(auto) get(
+        const boost::mqtt5::detail::receive_handler<Handler>& h, const Args&... args
+    ) noexcept {
+        return Associator<Handler, Default>::get(h.handler, args...);
+    }
+};
 
 namespace boost::mqtt5 {
 
@@ -91,6 +134,61 @@ private:
     >;
     using impl_type = std::shared_ptr<client_service_type>;
     impl_type _impl;
+
+    template <bool WithRetain>
+    auto initiate_receive() const {
+        auto initiation = [impl = _impl](auto handler) {
+            auto slot = asio::get_associated_cancellation_slot(handler);
+            auto alloc = asio::get_associated_allocator(handler);
+            // The channel already posts to the client executor. Let unbound
+            // handlers run inline there even when the client uses blocking.never.
+            auto guard = asio::make_work_guard(
+                handler, asio::prefer(impl->get_executor(), asio::execution::blocking.possibly)
+            );
+            auto immediate_ex = asio::get_associated_immediate_executor(
+                handler, impl->get_executor()
+            );
+            using receiver = detail::receive_handler<decltype(handler)>;
+            auto complete = [impl, slot, handler = receiver { std::move(handler) }](
+                error_code ec, std::string topic, std::string payload,
+                publish_props props, retain_e retain
+            ) mutable {
+                slot.clear();
+                impl.reset();
+                if constexpr (WithRetain)
+                    return asio::prepend(
+                        std::move(handler), ec, std::move(topic),
+                        std::move(payload), std::move(props), retain
+                    );
+                else
+                    return asio::prepend(
+                        std::move(handler), ec, std::move(topic),
+                        std::move(payload), std::move(props)
+                    );
+            };
+
+            // Only the user handler may run on a custom immediate executor.
+            if (impl->try_channel_receive([&](auto&&... args) {
+                asio::dispatch(immediate_ex, complete(std::move(args)...));
+            }))
+                return;
+
+            // Clear the channel slot on the client executor before dispatching the handler.
+            auto on_receive = [
+                guard = std::move(guard), complete = std::move(complete)
+            ](auto&&... args) mutable {
+                // Avoid a second dispatch to the handler's bound executor.
+                asio::dispatch(asio::bind_executor(
+                    guard.get_executor(), complete(std::move(args)...)
+                ));
+            };
+            impl->async_channel_receive(asio::bind_cancellation_slot(
+                slot, asio::bind_allocator(alloc, std::move(on_receive))
+            ));
+        };
+
+        return asio::bind_executor(get_executor(), std::move(initiation));
+    }
 
 public:
     /**
@@ -827,8 +925,10 @@ public:
      *
      * \param token Completion token that will be used to produce a
      * completion handler. The handler will be invoked when the operation completes.
-     * On immediate completion, invocation of the handler will be performed in a manner
-     * equivalent to using \__POST\__.
+     * If an Application Message is already buffered, the Client dispatches the
+     * handler through its associated immediate executor. By default, this is
+     * equivalent to using \__POST\__. An executor bound with
+     * `boost::asio::bind_immediate_executor` may run the handler inline.
      *
      * \par Handler signature
      * The handler signature for this operation:
@@ -866,7 +966,51 @@ public:
             typename asio::default_completion_token<executor_type>::type
     >
     decltype(auto) async_receive(CompletionToken&& token = {}) {
-        return _impl->async_channel_receive(std::forward<CompletionToken>(token));
+        using Signature = void (
+            error_code, std::string, std::string, publish_props
+        );
+
+        return asio::async_initiate<CompletionToken, Signature>(
+            initiate_receive<false>(), token
+        );
+    }
+
+    /**
+     * \brief Asynchronously receive an Application Message and its \__RETAIN\__ flag.
+     *
+     * \details This function consumes the next message from the same queue as
+     * \ref mqtt_client::async_receive and has the same completion conditions,
+     * immediate executor behavior, error codes and cancellation support.
+     *
+     * The last handler argument is the \__RETAIN\__ flag as sent by the Broker.
+     * If \ref subscribe_options::retain_as_published is enabled, the flag can
+     * also be set on messages forwarded to an existing Subscription.
+     *
+     * \param token Completion token used to produce the completion handler.
+     *
+     * \par Handler signature
+     *    \code
+     *        void (
+     *            __ERROR_CODE__, // Result of operation.
+     *            std::string,    // Topic, the origin of the Application Message.
+     *            std::string,    // Payload, the content of the Application Message.
+     *            __PUBLISH_PROPS__, // Properties received in the PUBLISH packet.
+     *            __RETAIN_E__    // RETAIN flag of the PUBLISH packet, or retain_e::no on error.
+     *        )
+     *    \endcode
+     */
+    template <
+        typename CompletionToken =
+            typename asio::default_completion_token<executor_type>::type
+    >
+    decltype(auto) async_receive_with_retain(CompletionToken&& token = {}) {
+        using Signature = void (
+            error_code, std::string, std::string, publish_props, retain_e
+        );
+
+        return asio::async_initiate<CompletionToken, Signature>(
+            initiate_receive<true>(), token
+        );
     }
 
     /**
