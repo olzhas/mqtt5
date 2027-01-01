@@ -310,6 +310,75 @@ BOOST_AUTO_TEST_CASE(pending_then_buffered_receive_with_retain_order) {
     check_receive_order(true);
 }
 
+void check_client_receive_order(bool with_retain) {
+    shared_test_data data;
+    auto publish = [&](uint16_t id, retain_e retain = retain_e::no) {
+        return encoders::encode_publish(
+            id, data.topic, std::to_string(id), qos_e::at_least_once, retain, dup_e::no, {}
+        );
+    };
+    auto ack = [](uint16_t id) {
+        return encoders::encode_puback(id, uint8_t(0), {});
+    };
+    test::msg_exchange broker_side;
+    broker_side
+        .expect(data.connect)
+            .complete_with(data.success, after(0ms))
+            .reply_with(data.connack, after(0ms))
+        .send(data.publish_qos1, publish(2), publish(3), publish(4, retain_e::yes), after(30ms))
+        .expect(data.puback)
+            .complete_with(data.success, after(10ms))
+        .expect(ack(2), ack(3), ack(4))
+            .complete_with(data.success, after(10ms));
+
+    asio::io_context ioc;
+    auto ex = ioc.get_executor();
+    auto& broker = asio::make_service<test::test_broker>(ioc, ex, std::move(broker_side));
+    mqtt_client<test::test_stream> c(asio::require(ex, asio::execution::blocking.never));
+    c.brokers("127.0.0.1").async_run(asio::detached);
+
+    std::string order;
+    auto receive = [&](int id) {
+        auto handler = [&, id](
+            error_code ec, std::string, std::string p, publish_props,
+            retain_e retain = retain_e::no
+        ) {
+            BOOST_TEST(!ec);
+            BOOST_TEST(p == std::to_string(id));
+            order += p;
+            if (with_retain)
+                BOOST_CHECK(retain == (id == 4 ? retain_e::yes : retain_e::no));
+        };
+        if (with_retain)
+            c.async_receive_with_retain(handler);
+        else
+            c.async_receive(handler);
+    };
+
+    c.async_receive(asio::detached);
+    // PUBACKs 2-4 complete together. Start receive 4 from the inline
+    // callback for 2 while the pending completion for 3 is still queued.
+    c.async_receive(asio::bind_executor(ex, [&](error_code ec, auto, auto, auto) {
+        BOOST_REQUIRE(!ec);
+        receive(4);
+    }));
+    receive(3);
+
+    test::test_timer finish(ex, 60ms);
+    finish.async_wait([&](error_code) { c.cancel(); });
+    broker.run(ioc);
+    BOOST_TEST(broker.received_all_expected());
+    BOOST_TEST(order == "34");
+}
+
+BOOST_AUTO_TEST_CASE(client_blocking_never_receive_order) {
+    check_client_receive_order(false);
+}
+
+BOOST_AUTO_TEST_CASE(client_blocking_never_receive_with_retain_order) {
+    check_client_receive_order(true);
+}
+
 enum class receive_state { stopped, pending, buffered };
 
 void check_packaged_receive(receive_state state, bool with_retain) {

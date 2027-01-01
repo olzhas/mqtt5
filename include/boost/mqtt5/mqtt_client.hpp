@@ -31,7 +31,9 @@
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/execution/blocking.hpp>
 #include <boost/asio/executor_work_guard.hpp>
+#include <boost/asio/prefer.hpp>
 #include <boost/asio/prepend.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -138,7 +140,11 @@ private:
         auto initiation = [impl = _impl](auto handler) {
             auto slot = asio::get_associated_cancellation_slot(handler);
             auto alloc = asio::get_associated_allocator(handler);
-            auto guard = asio::make_work_guard(handler, impl->get_executor());
+            // The channel already posts to the client executor. Let unbound
+            // handlers run inline there even when the client uses blocking.never.
+            auto guard = asio::make_work_guard(
+                handler, asio::prefer(impl->get_executor(), asio::execution::blocking.possibly)
+            );
             auto immediate_ex = asio::get_associated_immediate_executor(
                 handler, impl->get_executor()
             );
