@@ -25,6 +25,7 @@
 #include <boost/asio/associated_allocator.hpp>
 #include <boost/asio/associated_cancellation_slot.hpp>
 #include <boost/asio/associated_immediate_executor.hpp>
+#include <boost/asio/associator.hpp>
 #include <boost/asio/async_result.hpp>
 #include <boost/asio/bind_allocator.hpp>
 #include <boost/asio/bind_cancellation_slot.hpp>
@@ -37,8 +38,39 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant> // std::monostate
 #include <vector>
+
+namespace boost::mqtt5::detail {
+
+// Prevent dispatch from initiating the handler (e.g. std::packaged_task) twice.
+template <typename Handler>
+struct receive_handler {
+    Handler handler;
+
+    template <typename... Args>
+    void operator()(Args&&... args) {
+        std::move(handler)(std::forward<Args>(args)...);
+    }
+};
+
+} // end namespace boost::mqtt5::detail
+
+template <
+    template <typename, typename> class Associator,
+    typename Handler, typename Default
+>
+struct boost::asio::associator<
+    Associator, boost::mqtt5::detail::receive_handler<Handler>, Default
+> : Associator<Handler, Default> {
+    template <typename... Args>
+    static decltype(auto) get(
+        const boost::mqtt5::detail::receive_handler<Handler>& h, const Args&... args
+    ) noexcept {
+        return Associator<Handler, Default>::get(h.handler, args...);
+    }
+};
 
 namespace boost::mqtt5 {
 
@@ -110,7 +142,8 @@ private:
             auto immediate_ex = asio::get_associated_immediate_executor(
                 handler, impl->get_executor()
             );
-            auto complete = [impl, slot, handler = std::move(handler)](
+            using receiver = detail::receive_handler<decltype(handler)>;
+            auto complete = [impl, slot, handler = receiver { std::move(handler) }](
                 error_code ec, std::string topic, std::string payload,
                 publish_props props, retain_e retain
             ) mutable {
